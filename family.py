@@ -19,7 +19,8 @@ GEOTAG_BLOCKS = list({b[0]: {"state_code": d["state_code"], "district_code": d["
 FIN_YEARS = ["2026-2027", "2025-2026", "2024-2025", "2023-2024", "2022-2023"]     # the years the MIS offers
 STATE_URL = {s["state_code"]: s["state_url"] for s in GEO["states"]}
 # In the pool or not: False takes every project out; a project's own "active" does the same for it alone (no new work is handed
-# out; queues and records are kept). Run setup after changing. vendors and socialaudit are out (paused 2026-11); geotag is in.
+# out; queues and records are kept). Run setup after changing. vendors and socialaudit back in (owner 2026-11-19); geotag paused on the
+# hub (owner 2026-11-19: no geotag photos, est. 5-12 TB).
 ACTIVE = True
 
 PROJECTS = [
@@ -31,7 +32,6 @@ PROJECTS = [
         "env": {},
         "geo": "IN",                   # the hub's India servers ...
         "proxy": "IN",                 # ... and GitHub runners through the team's Indian proxies (one per worker)
-        "active": False,
         "max_workers": 8,
         "unit_label": "district-year", "record_label": "material line",
         # one item per district and financial year: the task walks its blocks and panchayats in one session
@@ -48,7 +48,6 @@ PROJECTS = [
         "env": {},
         "geo": "IN",                   # the hub's India servers ...
         "proxy": "IN",                 # ... and GitHub runners through the team's Indian proxies (one per worker)
-        "active": False,
         "max_workers": 4,
         "unit_label": "block-year", "record_label": "record",
         # one item per block and financial year (the audit pages are slow: about 7 requests per panchayat)
