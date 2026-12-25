@@ -2,6 +2,7 @@
 import gzip
 import json
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -89,3 +90,60 @@ def test_a_block_whose_every_asset_failed_is_not_done(monkeypatch):
             _block(monkeypatch, n, n)
     assert _block(monkeypatch, 3, 1) == 2                    # a few failed assets among good ones are still accepted
     assert _block(monkeypatch, 0, 0) == 0                    # an empty block is done
+
+
+BUSY = "Unable to obtain connection: Cannot get a connection, pool error Timeout waiting for idle object"
+
+
+def test_waiting_for_a_busy_server_ends_when_the_run_is_stopped(monkeypatch):
+    stop = threading.Event()
+    site = geotag.Bhuvan(LocalHub(), stop)
+    monkeypatch.setattr(site, "get", lambda url, **kw: BUSY)
+    threading.Timer(0.2, stop.set).start()
+    t = time.time()
+    with pytest.raises(geotag.Stopped):
+        geotag._ask(site, "x")                               # would wait 1 + 2 + 4 + 8 minutes
+    assert time.time() - t < 5
+
+
+def test_waiting_ends_at_the_deadline(monkeypatch):
+    monkeypatch.setattr(geotag, "DEADLINE", time.time() + 0.2)
+    t = time.time()
+    with pytest.raises(geotag.Stopped):
+        geotag.Bhuvan(LocalHub(), threading.Event()).wait(60)
+    assert time.time() - t < 5
+
+
+def test_panchayat_loop_ends_when_the_run_is_stopped(monkeypatch):
+    stop, asked = threading.Event(), []
+    site = geotag.Bhuvan(LocalHub(), stop)
+
+    def get(url, **kw):
+        if "get_gp.php" in url:
+            return (PAGES / "bhugram-gp.html").read_text()
+        if "panchayat_code" not in url:
+            return (PAGES / "bhugram-wms-timeout.xml").read_text()
+        asked.append(url)
+        stop.set()
+        return '{"features": []}'
+    monkeypatch.setattr(site, "get", get)
+    with pytest.raises(geotag.Stopped):
+        geotag.features(site, {"state_code": "33", "district_code": "3318", "block_code": "3311003", "category": "05"})
+    assert len(asked) == 1
+
+
+def test_an_asset_cut_off_by_the_stop_is_not_stored_as_a_failure(monkeypatch):
+    stop, hub, failures = threading.Event(), LocalHub(), []
+    monkeypatch.setattr(hub, "failure", lambda *a, **k: failures.append(a))
+    monkeypatch.setattr(geotag, "features", lambda site, p: ([{"properties": {"sid": 220452727}}], []))
+    page1 = page("bhugram-asset-phase2.html.gz")
+
+    def timed_get(hub, session, url, **kw):
+        if "get_details" in url:
+            return type("R", (), {"status_code": 200, "content": page1.encode()})
+        stop.set()                                           # the signal comes while a photo is being fetched
+        return None
+    monkeypatch.setattr(geotag, "timed_get", timed_get)
+    with pytest.raises(geotag.PageError, match="stopped after 0 of 1"):
+        geotag.do_item(hub, {"state_code": "33", "district_code": "3318", "block_code": "3311003", "category": "05"}, stop)
+    assert not failures and hub.records == 0

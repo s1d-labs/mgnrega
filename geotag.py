@@ -63,6 +63,10 @@ class Busy(PageError):
     """The WMS server had no free database connection ("Timeout waiting for idle object"): wait and ask again."""
 
 
+class Stopped(Exception):
+    """The run was told to stop, or its time is over, in the middle of an item. Not a PageError: nothing is wrong with the page."""
+
+
 # ---------------------------------------------------------------- parsing (pure, tested on saved pages)
 
 def wms_url(cql):
@@ -161,8 +165,20 @@ def photo_key(url):
 # ---------------------------------------------------------------- fetching
 
 class Bhuvan:
-    def __init__(self, hub):
-        self.hub, self.local = hub, threading.local()
+    def __init__(self, hub, stop):
+        self.hub, self.stop, self.local = hub, stop, threading.local()
+
+    def check(self):
+        if self.stop.is_set() or time.time() > DEADLINE:
+            raise Stopped("stopped in the middle of the item; will be retried")
+
+    def wait(self, seconds):
+        """Sleep; ends with Stopped as soon as the run has to stop (the runner kills a task that goes on after its signals)."""
+        end = time.time() + seconds
+        while time.time() < end:
+            self.check()
+            time.sleep(min(1, max(0, end - time.time())))
+        self.check()
 
     def session(self):
         s = getattr(self.local, "s", None)
@@ -181,9 +197,9 @@ class Bhuvan:
             if r is not None and r.status_code in (404, 410):
                 return None
             if r is not None and r.status_code in (403, 429, 503):
-                time.sleep(30 * (i + 1))             # the site is pushing back: wait, and let the hub's back-off act
+                self.wait(30 * (i + 1))             # the site is pushing back: wait, and let the hub's back-off act
             else:
-                time.sleep(5 * (i + 1))
+                self.wait(5 * (i + 1))
         raise PageError(f"{url[:120]}: {last}")
 
     def pause(self):
@@ -212,7 +228,7 @@ def _ask(site, cql):
             site.hub.block()
             if i == 4:
                 raise
-            time.sleep(60 * 2 ** i)
+            site.wait(60 * 2 ** i)
 
 
 def features(site, p):
@@ -232,6 +248,7 @@ def features(site, p):
         raise PageError("block too big for one WMS request and no panchayat list")
     out, raw = [], []
     for code, _ in gps:
+        site.check()
         gcql = f"block_code='{p['block_code']}' and panchayat_code='{code}'"
         try:
             text = _ask(site, gcql + " and " + category_cql(p["category"]))
@@ -241,6 +258,7 @@ def features(site, p):
             if p["category"] != OTHER:
                 raise PageError(f"panchayat {code} too big for one WMS request")
             for c in CATEGORIES + ["none"]:
+                site.check()
                 ccql = "(category_id is null or category_id = '')" if c == "none" else f"category_id='{c}'"
                 text = _ask(site, gcql + " and " + ccql)
                 out += parse_wms(text)
@@ -307,7 +325,7 @@ def wms_summary(p, feats, raw):
 
 
 def do_item(hub, p, stop):
-    site = Bhuvan(hub)
+    site = Bhuvan(hub, stop)
     feats, raw = features(site, p)
     hub.upload_many([(k, gzip.compress(t.encode("utf-8")), "application/gzip") for k, t in raw])
     if WMS_ONLY:
@@ -333,6 +351,8 @@ def do_item(hub, p, stop):
                 if n is not None:
                     done += 1
                     photos += n
+            except Stopped:
+                pass                                 # the check below fails the item
             except PageError as e:
                 sid = str((f.get("properties") or {}).get("sid"))
                 hub.failure("asset", sid, str(e)[:300])
@@ -370,7 +390,7 @@ def main():
             try:
                 n = do_item(hub, item["payload"], stop)
                 hub.complete([item["key"]], "done", fetched=n)
-            except PageError as e:
+            except (PageError, Stopped) as e:
                 hub.complete([item["key"]], "failed", error=str(e)[:200])
             item = None
         hub.close("failed", "stopped by signal") if stop.is_set() else hub.close()
