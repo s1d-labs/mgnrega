@@ -13,10 +13,6 @@
       "python",
       "socialaudit.py"
     ],
-    "crawl": [
-      "python",
-      "crawl.py"
-    ],
     "geotag": [
       "python",
       "geotag.py"
