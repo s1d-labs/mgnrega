@@ -1,11 +1,13 @@
 """Parsing tests for the geotag task on saved Bhuvan Bhugram answers (fetched 2026-11-13): fast, no network."""
 import gzip
 import json
+import threading
 from pathlib import Path
 
 import pytest
 
 import geotag
+from scrape_hub_client import LocalHub
 
 PAGES = Path(__file__).parent / "pages"
 
@@ -66,3 +68,24 @@ def test_busy_server_is_told_apart_from_time_limit():
         geotag.parse_wms(busy)
     assert geotag.category_cql("other") == "(category_id <> '05' or category_id is null)"
     assert geotag.category_cql("05") == "category_id='05'"
+
+
+def _block(monkeypatch, n, bad):
+    """do_item on a block of `n` assets, of which the first `bad` pages fail."""
+    feats = [{"properties": {"sid": i}} for i in range(n)]
+    monkeypatch.setattr(geotag, "features", lambda site, p: (feats, []))
+
+    def do_asset(site, p, feat, uploaded):
+        if feat["properties"]["sid"] < bad:
+            raise geotag.PageError("no answer")
+        return 0
+    monkeypatch.setattr(geotag, "do_asset", do_asset)
+    return geotag.do_item(LocalHub(), {}, threading.Event())
+
+
+def test_a_block_whose_every_asset_failed_is_not_done(monkeypatch):
+    for n in (1, 2, 3):
+        with pytest.raises(geotag.PageError):
+            _block(monkeypatch, n, n)
+    assert _block(monkeypatch, 3, 1) == 2                    # a few failed assets among good ones are still accepted
+    assert _block(monkeypatch, 0, 0) == 0                    # an empty block is done

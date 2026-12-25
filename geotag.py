@@ -340,7 +340,7 @@ def do_item(hub, p, stop):
     hub.metric("photos_stored", photos)
     if stop.is_set() or time.time() > DEADLINE:
         raise PageError(f"stopped after {done} of {len(todo)} assets; will be retried")
-    if errors and len(errors) > max(3, len(todo) // 20):
+    if errors and (not done or len(errors) > max(3, len(todo) // 20)):
         raise PageError(f"{len(errors)} of {len(todo)} assets failed")
     return done
 
