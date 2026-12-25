@@ -40,19 +40,28 @@ class Missing(PageError):
 
 
 class Skipped:
-    """Counts panchayats skipped after an error; three in a row means the site is in trouble, so the item fails (and is retried)."""
+    """Counts panchayats skipped after an error. Three in a row means the site is in trouble: the item stops there. Fewer: the rest of
+    the item is stored first, then finish() fails it. Either way the hub retries the item."""
 
     def __init__(self, hub):
-        self.hub, self.row = hub, 0
+        self.hub, self.row, self.total, self.last = hub, 0, 0, None
 
     def failed(self, key, error):
         self.hub.failure("panchayat", key, str(error)[:300])
         self.row += 1
+        self.total += 1
+        self.last = error
         if self.row >= 3:
             raise PageError(f"3 panchayats in a row failed, last: {error}")
 
-    def ok(self):
+    def ok(self, key):
         self.row = 0
+        self.hub.clear_failure("panchayat", key)            # it may have failed in an earlier try of the item
+
+    def finish(self):
+        """Call after the last panchayat."""
+        if self.total:
+            raise PageError(f"{self.total} panchayats failed, last: {self.last}")
 
 
 class Page(str):
@@ -249,6 +258,9 @@ class LocalHub:
 
     def failure(self, kind, key, reason="", **detail):
         print(f"failure {kind} {key}: {reason} {detail}", file=sys.stderr)
+
+    def clear_failure(self, kind, key):
+        pass
 
     def upload_many(self, files):
         for path, data, _ in files:

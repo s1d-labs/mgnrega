@@ -140,12 +140,13 @@ def task(hub, site, p):
         for ghref, gname, count in panchayats(summary)[:p.get("max_panchayats") or cap("MAX_PANCHAYATS")]:
             if count <= 0:
                 continue
+            key = f"{p['fin_year']}/{p['state_code']}/{p['district']}/{name}/{gname}"
             try:
                 page = site.get(ghref, referer=summary.url)
             except PageError as e:
-                skipped.failed(f"{p['fin_year']}/{p['state_code']}/{p['district']}/{name}/{gname}", e)
+                skipped.failed(key, e)
                 continue
-            skipped.ok()
+            skipped.ok(key)
             rows = parse(page)
             if not rows:
                 hub.metric("panchayat_empty")
@@ -162,6 +163,7 @@ def task(hub, site, p):
             n += len(rows)
             hub.metric("panchayats_done")
         hub.metric("blocks_done")
+    skipped.finish()
     return n
 
 

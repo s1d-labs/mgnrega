@@ -130,11 +130,13 @@ def task(hub, site, p):
         raise Missing(f"no panchayats listed for block {p['block_code']}")
     n, skipped = 0, Skipped(hub)
     for gp, gname in gps[:p.get("max_panchayats") or cap("MAX_PANCHAYATS")]:
+        key = f"{p['fin_year']}/{gp}"
         try:
             n += audit_panchayat(hub, site, p, form, gp)
-            skipped.ok()
+            skipped.ok(key)
         except PageError as e:                      # a slow or broken panchayat doesn't throw away the rest of the block
-            skipped.failed(f"{p['fin_year']}/{gp}", e)
+            skipped.failed(key, e)
+    skipped.finish()
     return n
 
 

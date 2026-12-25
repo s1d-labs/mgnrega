@@ -3,6 +3,8 @@ import gzip
 from collections import Counter
 from pathlib import Path
 
+import pytest
+
 import nrega
 import socialaudit
 import vendors
@@ -77,13 +79,49 @@ def test_helpers():
 
 
 def test_three_failed_panchayats_in_a_row_fail_the_item():
-    import pytest
     hub = nrega.LocalHub()
     s = nrega.Skipped(hub)
     s.failed("a", "timeout")
     s.failed("b", "timeout")
-    s.ok()                                       # a good one in between resets the count
+    s.ok("x")                                     # a good one in between resets the count
     s.failed("c", "timeout")
     s.failed("d", "timeout")
     with pytest.raises(nrega.PageError):
         s.failed("e", "timeout")
+    with pytest.raises(nrega.PageError):
+        s.finish()
+
+
+def test_one_failed_panchayat_among_good_ones_fails_the_item_after_the_rest_is_stored(monkeypatch):
+    hub, seen = nrega.LocalHub(), []
+    form = page("sa-form-block.html.gz")
+    monkeypatch.setattr(socialaudit, "open_block", lambda site, p: form)
+
+    def audit(hub, site, p, form, gp):
+        seen.append(gp)
+        if len(seen) == bad:
+            raise nrega.PageError("ReadTimeout")
+        return 1
+    monkeypatch.setattr(socialaudit, "audit_panchayat", audit)
+    item = {"fin_year": "2025-2026", "block_code": "3401001"}
+    gps = [c for c, _ in nrega.options(form, socialaudit.P + "ddlpanchayat")]
+    bad = 0
+    assert socialaudit.task(hub, None, item) == len(gps)
+    for bad in (1, 2, len(gps)):
+        seen.clear()
+        with pytest.raises(nrega.PageError, match="1 panchayats failed"):
+            socialaudit.task(hub, None, item)
+        assert seen == gps
+
+
+def test_vendors_failed_panchayat_fails_the_item(monkeypatch):
+    summary = page("vendors-block-summary-2025-26.html.gz", "https://mnregaweb2.dord.gov.in/netnrega/materialwise_exp.aspx?x")
+    monkeypatch.setattr(vendors, "open_district", lambda site, p: page("mis-district.html.gz", "https://mnregaweb2.dord.gov.in/x"))
+    monkeypatch.setattr(vendors, "open_block", lambda hub, site, p, district, name: (district, summary))
+
+    class Site:
+        def get(self, url, referer=None):
+            raise nrega.PageError("HTTP 503")
+    with pytest.raises(nrega.PageError, match="1 panchayats failed"):
+        vendors.task(nrega.LocalHub(), Site(), {"fin_year": "2025-2026", "state_code": "34", "district": "RANCHI",
+                                                "max_blocks": 1, "max_panchayats": 1})
