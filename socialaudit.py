@@ -91,10 +91,22 @@ def parse_material(page):
     return out, totals
 
 
+def check(page, name, tables):
+    """PageError when a report table is not on the page (an error text, or the blank form the site sometimes sends). The site prints
+    these tables with zeros when a panchayat has nothing to list."""
+    missing = [t for t in tables if not re.search(rf'<table[^>]*id="{t}"', page)]
+    if missing:
+        raise PageError(f"{name} page without the report (no {', '.join(missing)})")
+
+
 def parse(card, works, expense, codes):
     """[(record_id, data)] for one panchayat and audit period from Formats 1, 2A and 2B. Pure: tested on saved pages.
     `codes`: fin_year, state/district/block/panchayat codes (the pages print names only)."""
     h = heading(card)
+    if not (h["sa_period_from"] and h["sa_period_to"]):
+        raise PageError("format1 page without an audit period")
+    check(card, "format1", ("dtRegistration", "dtJobCard", "dtExpenseWork"))
+    check(expense, "format2b", ("dtunskilled", "dtSkilled", "dtMaterial"))
     period = f"{h['sa_period_from']}_{h['sa_period_to']}"
     gp = codes["panchayat_code"]
     base = {**codes, "state": h["state"], "district": h["district"], "block": h["block"], "panchayat": h["panchayat"],
@@ -161,6 +173,11 @@ def audit_panchayat(hub, site, p, form, gp):
         codes = {"fin_year": p["fin_year"], "state_code": p["state_code"], "district_code": p["district_code"],
                  "block_code": p["block_code"], "panchayat_code": gp}
         rows = parse(pages["format1"], pages["format2a"], pages["format2b"], codes)
+        card, key = rows[0][1], f"{p['fin_year']}/{gp}/{period.replace('/', '_')}"
+        if card.get("works_with_expenditure") and not card["works_listed"]:      # shown on the dashboard; the rest is stored
+            hub.failure("format2a", key, f"no works listed, the report card counts {card['works_with_expenditure']:.0f}")
+        else:
+            hub.clear_failure("format2a", key)
         folder = f"socialaudit/{p['fin_year']}/{p['state_code']}/{p['district_code']}/{p['block_code']}/{gp}/{period.replace('/', '_')}"
         hub.upload_many([(f"{folder}/{name}.html.gz", gzip.compress(page.encode("utf-8")), "application/gzip")
                          for name, page in pages.items()])
