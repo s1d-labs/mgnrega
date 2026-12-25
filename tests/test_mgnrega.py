@@ -128,6 +128,24 @@ def test_vendors_failed_panchayat_fails_the_item(monkeypatch):
                                                 "max_blocks": 1, "max_panchayats": 1})
 
 
+def test_vendor_page_without_bill_lines_is_reported(monkeypatch):
+    summary = page("vendors-block-summary-2025-26.html.gz", "https://mnregaweb2.dord.gov.in/netnrega/materialwise_exp.aspx?x")
+    good = page("vendors-panchayat-2025-26.html.gz", "https://mnregaweb2.dord.gov.in/x")
+    monkeypatch.setattr(vendors, "open_district", lambda site, p: page("mis-district.html.gz", "https://mnregaweb2.dord.gov.in/x"))
+    monkeypatch.setattr(vendors, "open_block", lambda hub, site, p, district, name: (district, summary))
+    hub, failures, answer = nrega.LocalHub(), [], good
+    monkeypatch.setattr(hub, "failure", lambda *a, **k: failures.append(a))
+
+    class Site:
+        def get(self, url, referer=None):
+            return answer
+    item = {"fin_year": "2025-2026", "state_code": "34", "district": "RANCHI", "max_blocks": 1, "max_panchayats": 1}
+    assert vendors.task(hub, Site(), item) and not failures
+    answer = "<html>error</html>"
+    assert vendors.task(hub, Site(), item) == 0
+    assert [f[0] for f in failures] == ["vendor_rows"]
+
+
 CODES = {"fin_year": "2025-2026", "state_code": "34", "district_code": "3401", "block_code": "3401001", "panchayat_code": "3401001002"}
 
 

@@ -150,7 +150,9 @@ def task(hub, site, p):
             rows = parse(page)
             if not rows:
                 hub.metric("panchayat_empty")
+                hub.failure("vendor_rows", key, f"no bill lines on the page, the block page counts {count} vendors")   # shown on the dashboard
                 continue
+            hub.clear_failure("vendor_rows", key)
             total = grand_total(page)
             if total is not None and abs(sum(d["amount"] or 0 for _, d in rows) - total) > 1:
                 hub.metric("total_mismatch")
