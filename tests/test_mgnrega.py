@@ -1,7 +1,10 @@
 """Parsing tests on saved NREGA MIS pages (Ranchi district, Angara block, Jharkhand; fetched 2026-10-30): fast, no network."""
 import gzip
+import re
 from collections import Counter
 from pathlib import Path
+
+import pytest
 
 import nrega
 import socialaudit
@@ -77,13 +80,110 @@ def test_helpers():
 
 
 def test_three_failed_panchayats_in_a_row_fail_the_item():
-    import pytest
     hub = nrega.LocalHub()
     s = nrega.Skipped(hub)
     s.failed("a", "timeout")
     s.failed("b", "timeout")
-    s.ok()                                       # a good one in between resets the count
+    s.ok("x")                                     # a good one in between resets the count
     s.failed("c", "timeout")
     s.failed("d", "timeout")
     with pytest.raises(nrega.PageError):
         s.failed("e", "timeout")
+    with pytest.raises(nrega.PageError):
+        s.finish()
+
+
+def test_one_failed_panchayat_among_good_ones_fails_the_item_after_the_rest_is_stored(monkeypatch):
+    hub, seen = nrega.LocalHub(), []
+    form = page("sa-form-block.html.gz")
+    monkeypatch.setattr(socialaudit, "open_block", lambda site, p: form)
+
+    def audit(hub, site, p, form, gp):
+        seen.append(gp)
+        if len(seen) == bad:
+            raise nrega.PageError("ReadTimeout")
+        return 1
+    monkeypatch.setattr(socialaudit, "audit_panchayat", audit)
+    item = {"fin_year": "2025-2026", "block_code": "3401001"}
+    gps = [c for c, _ in nrega.options(form, socialaudit.P + "ddlpanchayat")]
+    bad = 0
+    assert socialaudit.task(hub, None, item) == len(gps)
+    for bad in (1, 2, len(gps)):
+        seen.clear()
+        with pytest.raises(nrega.PageError, match="1 panchayats failed"):
+            socialaudit.task(hub, None, item)
+        assert seen == gps
+
+
+def test_vendors_failed_panchayat_fails_the_item(monkeypatch):
+    summary = page("vendors-block-summary-2025-26.html.gz", "https://mnregaweb2.dord.gov.in/netnrega/materialwise_exp.aspx?x")
+    monkeypatch.setattr(vendors, "open_district", lambda site, p: page("mis-district.html.gz", "https://mnregaweb2.dord.gov.in/x"))
+    monkeypatch.setattr(vendors, "open_block", lambda hub, site, p, district, name: (district, summary))
+
+    class Site:
+        def get(self, url, referer=None):
+            raise nrega.PageError("HTTP 503")
+    with pytest.raises(nrega.PageError, match="1 panchayats failed"):
+        vendors.task(nrega.LocalHub(), Site(), {"fin_year": "2025-2026", "state_code": "34", "district": "RANCHI",
+                                                "max_blocks": 1, "max_panchayats": 1})
+
+
+def test_vendor_page_without_bill_lines_is_reported(monkeypatch):
+    summary = page("vendors-block-summary-2025-26.html.gz", "https://mnregaweb2.dord.gov.in/netnrega/materialwise_exp.aspx?x")
+    good = page("vendors-panchayat-2025-26.html.gz", "https://mnregaweb2.dord.gov.in/x")
+    monkeypatch.setattr(vendors, "open_district", lambda site, p: page("mis-district.html.gz", "https://mnregaweb2.dord.gov.in/x"))
+    monkeypatch.setattr(vendors, "open_block", lambda hub, site, p, district, name: (district, summary))
+    hub, failures, answer = nrega.LocalHub(), [], good
+    monkeypatch.setattr(hub, "failure", lambda *a, **k: failures.append(a))
+
+    class Site:
+        def get(self, url, referer=None):
+            return answer
+    item = {"fin_year": "2025-2026", "state_code": "34", "district": "RANCHI", "max_blocks": 1, "max_panchayats": 1}
+    assert vendors.task(hub, Site(), item) and not failures
+    answer = "<html>error</html>"
+    assert vendors.task(hub, Site(), item) == 0
+    assert [f[0] for f in failures] == ["vendor_rows"]
+
+
+CODES = {"fin_year": "2025-2026", "state_code": "34", "district_code": "3401", "block_code": "3401001", "panchayat_code": "3401001002"}
+
+
+def _formats():
+    return [page(f"sa-format{x}.html.gz") for x in ("1", "2a", "2b")]
+
+
+def _blank(p):
+    """A report page as the site sends it when it has lost the report: the labels, no values, no tables."""
+    p = re.sub(r'(<span id="ContentPlaceHolder1_[^"]*">)[^<]*', r"\1", p)
+    return re.sub(r'<table id="dt.*?</table>', "", p, flags=re.S)
+
+
+def test_a_page_without_the_report_is_not_stored_as_an_empty_audit():
+    card, works, expense = _formats()
+    for bad in ((_blank(card), works, expense), (card, works, _blank(expense)), ("<html>error</html>",) * 3):
+        with pytest.raises(nrega.PageError):
+            socialaudit.parse(*bad, CODES)
+
+
+def test_missing_list_of_works_is_reported_and_the_rest_kept(monkeypatch):
+    card, works, expense = _formats()
+    hub, failures, records = nrega.LocalHub(), [], []
+    monkeypatch.setattr(hub, "failure", lambda *a, **k: failures.append(a))
+    monkeypatch.setattr(hub, "record", lambda rid, data: records.append(data))
+    monkeypatch.setattr(socialaudit, "link", lambda page, href: href)
+
+    class Site:
+        def postback(self, page, target, **fields):
+            return globals()["page"]("sa-form-periods.html.gz")
+
+        def get(self, url, referer=None):
+            return {"panchayat_reportcard": card, "work_info": works, "exp_info": expense}[url]
+    item = {k: v for k, v in CODES.items() if k != "panchayat_code"}
+    socialaudit.audit_panchayat(hub, Site(), item, None, "3401001002")
+    assert not failures and len(records) == 138
+    records.clear()
+    works = _blank(works)
+    socialaudit.audit_panchayat(hub, Site(), item, None, "3401001002")
+    assert failures == [("format2a", "2025-2026/3401001002/01-04-2024_31-03-2025", "no works listed, the report card counts 85")]
+    assert Counter(d["type"] for d in records) == {"material": 55, "panchayat": 1}
