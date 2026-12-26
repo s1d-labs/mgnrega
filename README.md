@@ -1,7 +1,7 @@
 # mgnrega
 
 Scrapers for the MGNREGA MIS (NREGASoft, Ministry of Rural Development) in the s1d-labs scrape pool. The sites answer only from
-Indian IPs, so both projects are `geo="IN"`: the hub's India pool servers run them, GitHub runners never do.
+Indian IPs, so both projects use `proxy="IN"`: GitHub runners through the hub's Indian proxies.
 
 | Project | Task | What | One queue item | Records |
 |---|---|---|---|---|
@@ -25,6 +25,6 @@ these tasks don't use it (the state pages link the same reports without one).
 - `python -m pytest tests`: parsing tests on saved pages.
 - One item without the hub (Indian IP): see the `--local` examples at the top of `vendors.py` and `socialaudit.py`.
 - `scrape-check --items 2 --env MAX_BLOCKS=1 --env MAX_PANCHAYATS=1` (and `--project mgnrega-socialaudit`) from an Indian IP.
-- The **setup** workflow registers the projects, pool entries (`geo="IN"`, 4 workers each) and queues (5 financial years).
+- The **setup** workflow registers the projects, pool entries (`proxy="IN"`, 4 workers each) and queues (5 financial years).
 
 The full contract with scrape-hub is in [CLAUDE.md](CLAUDE.md).
